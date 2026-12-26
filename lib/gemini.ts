@@ -1,6 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 
-export const EMBEDDING_MODEL = "text-embedding-004";
+export const EMBEDDING_MODEL = "gemini-embedding-001";
 export const CHAT_MODEL = "gemini-2.5-flash";
 
 const ai = new GoogleGenAI({
@@ -33,6 +33,33 @@ export const geminiEmbed = {
         values: response.embeddings?.[0]?.values ?? [],
       },
     };
+  },
+
+  async embedMany({
+    contents,
+    outputDimensionality,
+  }: {
+    contents: string[];
+    outputDimensionality?: number;
+  }) {
+    if (contents.length === 0) return [];
+
+    // The SDK sends `contents` arrays to Gemini's batchEmbedContents endpoint,
+    // embedding every item in a single API request.
+    const response = await ai.models.embedContent({
+      model: EMBEDDING_MODEL,
+      contents: contents.map((text) => ({
+        role: "user",
+        parts: [{ text }],
+      })),
+      config: {
+        outputDimensionality,
+      },
+    });
+
+    return (response.embeddings ?? []).map(
+      (embedding) => embedding.values ?? []
+    );
   },
 };
 

@@ -3,7 +3,7 @@ const nextConfig = {
   turbopack: {
     root: __dirname,
   },
-  serverExternalPackages: ["pdf-parse"],
+  serverExternalPackages: ["pdf-parse", "msedge-tts"],
   devIndicators: false,
   async redirects() {
     return [

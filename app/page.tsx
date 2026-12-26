@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Square, Volume2 } from "lucide-react";
 import type { ChatMessage } from "@/lib/types";
+import { stripMarkdownForSpeech } from "@/lib/speechText";
 import PaymentModal from "@/components/PaymentModal";
 
 type Message = ChatMessage & {
@@ -21,6 +22,11 @@ const ERROR_REPLY =
 
 const DEVICE_ID_KEY = "hsc_tutor_device_id";
 const AUTO_SPEAK_KEY = "hsc_auto_speak";
+const TTS_VOICE_KEY = "hsc_tts_voice";
+const FEMALE_VOICE = "bn-BD-NabanitaNeural";
+const MALE_VOICE = "bn-BD-PradeepNeural";
+
+type TtsVoice = typeof FEMALE_VOICE | typeof MALE_VOICE;
 
 let messageCounter = 0;
 
@@ -41,24 +47,14 @@ function getInitialAutoSpeak(): boolean {
   }
 }
 
-function stripMarkdownForSpeech(text: string): string {
-  return text
-    .replace(/```[a-zA-Z0-9_-]*\n?/g, "")
-    .replace(/```/g, "")
-    .replace(/`([^`]*)`/g, "$1")
-    .replace(/`/g, "")
-    .replace(/^\s{0,3}#{1,6}\s*/gm, "")
-    .replace(/#+\s*/g, "")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/\*([^*]+)\*/g, "$1")
-    .replace(/^\s*[-*+]\s+/gm, "")
-    .replace(/^\s*[-]{3,}\s*$/gm, "")
-    .replace(/(^|\s)-(\s|$)/g, "$1$2")
-    .replace(/\*+/g, "")
-    .replace(/[#*`]/g, "")
-    .replace(/\n{3,}/g, "\n\n")
-    .replace(/[ \t]{2,}/g, " ")
-    .trim();
+function getInitialVoice(): TtsVoice {
+  if (typeof window === "undefined") return FEMALE_VOICE;
+  try {
+    const stored = localStorage.getItem(TTS_VOICE_KEY);
+    return stored === MALE_VOICE ? MALE_VOICE : FEMALE_VOICE;
+  } catch {
+    return FEMALE_VOICE;
+  }
 }
 
 function getSpeechVoices(): Promise<SpeechSynthesisVoice[]> {
@@ -173,6 +169,7 @@ export default function Home() {
   const [voiceError, setVoiceError] = useState<string | null>(null);
 
   const [autoSpeak, setAutoSpeak] = useState<boolean>(getInitialAutoSpeak);
+  const [voice, setVoice] = useState<TtsVoice>(getInitialVoice);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -181,7 +178,12 @@ export default function Home() {
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const unmountedRef = useRef(false);
   const speechTokenRef = useRef(0);
+  const autoSpeakRef = useRef<boolean>(autoSpeak);
+  const voiceRef = useRef<TtsVoice>(voice);
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const ttsAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -199,6 +201,24 @@ export default function Home() {
       unmountedRef.current = true;
       speechTokenRef.current += 1;
 
+      ttsAbortRef.current?.abort();
+      ttsAbortRef.current = null;
+
+      const activeAudio = audioRef.current;
+      if (activeAudio) {
+        activeAudio.onended = null;
+        activeAudio.onerror = null;
+        activeAudio.pause();
+        activeAudio.removeAttribute("src");
+        activeAudio.load();
+        audioRef.current = null;
+      }
+
+      if (audioUrlRef.current) {
+        URL.revokeObjectURL(audioUrlRef.current);
+        audioUrlRef.current = null;
+      }
+
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         window.speechSynthesis.cancel();
       }
@@ -213,18 +233,42 @@ export default function Home() {
     };
   }, []);
 
-  function stopSpeaking() {
-    speechTokenRef.current += 1;
+  function releaseActiveAudio() {
+    ttsAbortRef.current?.abort();
+    ttsAbortRef.current = null;
 
+    const activeAudio = audioRef.current;
+    if (activeAudio) {
+      activeAudio.onended = null;
+      activeAudio.onerror = null;
+      activeAudio.pause();
+      activeAudio.removeAttribute("src");
+      activeAudio.load();
+      audioRef.current = null;
+    }
+
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
+  }
+
+  function stopBrowserSpeech() {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
-
     utteranceRef.current = null;
+  }
+
+  function stopSpeaking() {
+    speechTokenRef.current += 1;
+    releaseActiveAudio();
+    stopBrowserSpeech();
     setSpeakingId(null);
   }
 
   function updateAutoSpeakPreference(next: boolean) {
+    autoSpeakRef.current = next;
     setAutoSpeak(next);
     try {
       localStorage.setItem(AUTO_SPEAK_KEY, next ? "1" : "0");
@@ -234,7 +278,7 @@ export default function Home() {
   }
 
   function toggleAutoSpeak() {
-    const next = !autoSpeak;
+    const next = !autoSpeakRef.current;
     updateAutoSpeakPreference(next);
 
     if (!next) {
@@ -242,52 +286,175 @@ export default function Home() {
     }
   }
 
-  async function speakText(text: string, messageId: string) {
+  function updateVoicePreference(next: TtsVoice) {
+    voiceRef.current = next;
+    setVoice(next);
+    try {
+      localStorage.setItem(TTS_VOICE_KEY, next);
+    } catch {
+      // Ignore storage errors.
+    }
+
+    if (speakingId) {
+      stopSpeaking();
+    }
+  }
+
+  async function speakWithBrowserFallback(
+    cleanText: string,
+    messageId: string,
+    token: number
+  ) {
     if (
       typeof window === "undefined" ||
       !("speechSynthesis" in window) ||
       typeof SpeechSynthesisUtterance === "undefined"
     ) {
+      if (token === speechTokenRef.current) {
+        setSpeakingId((current) => (current === messageId ? null : current));
+      }
       return;
     }
 
+    try {
+      const voices = await getSpeechVoices();
+      if (token !== speechTokenRef.current) return;
+
+      const bengaliVoice = selectBengaliVoice(voices);
+      const utterance = new SpeechSynthesisUtterance(cleanText);
+      utterance.lang = bengaliVoice?.lang ?? "bn-BD";
+      if (bengaliVoice) utterance.voice = bengaliVoice;
+      utterance.rate = 0.95;
+      utterance.pitch = 1;
+
+      utterance.onend = () => {
+        if (token !== speechTokenRef.current) return;
+        utteranceRef.current = null;
+        setSpeakingId((current) => (current === messageId ? null : current));
+      };
+
+      utterance.onerror = (event) => {
+        if (token !== speechTokenRef.current) return;
+        if (event.error !== "canceled" && event.error !== "interrupted") {
+          console.error("Browser speech fallback error:", event.error);
+        }
+        utteranceRef.current = null;
+        setSpeakingId((current) => (current === messageId ? null : current));
+      };
+
+      utteranceRef.current = utterance;
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utterance);
+    } catch (fallbackError) {
+      console.error("Browser speech fallback failed:", fallbackError);
+      if (token === speechTokenRef.current) {
+        utteranceRef.current = null;
+        setSpeakingId((current) => (current === messageId ? null : current));
+      }
+    }
+  }
+
+  async function speakText(text: string, messageId: string) {
     const cleanText = stripMarkdownForSpeech(text);
     if (!cleanText) return;
 
     speechTokenRef.current += 1;
     const token = speechTokenRef.current;
 
-    window.speechSynthesis.cancel();
-    utteranceRef.current = null;
+    releaseActiveAudio();
+    stopBrowserSpeech();
     setSpeakingId(messageId);
 
-    const voices = await getSpeechVoices();
-    if (token !== speechTokenRef.current) return;
+    const controller = new AbortController();
+    ttsAbortRef.current = controller;
+    let fallbackStarted = false;
 
-    const voice = selectBengaliVoice(voices);
-    const utterance = new SpeechSynthesisUtterance(cleanText);
-    utterance.lang = voice?.lang ?? "bn-BD";
-    if (voice) utterance.voice = voice;
-    utterance.rate = 0.95;
-    utterance.pitch = 1;
+    const fallbackToBrowser = async (reason: unknown) => {
+      if (fallbackStarted || token !== speechTokenRef.current) return;
+      if (controller.signal.aborted) return;
 
-    utterance.onend = () => {
-      if (token !== speechTokenRef.current) return;
-      utteranceRef.current = null;
-      setSpeakingId((current) => (current === messageId ? null : current));
+      fallbackStarted = true;
+      console.warn(
+        "Neural TTS failed; falling back to browser speech:",
+        reason instanceof Error ? reason.message : reason
+      );
+      await speakWithBrowserFallback(cleanText, messageId, token);
     };
 
-    utterance.onerror = (event) => {
+    try {
+      const res = await fetch("/api/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, voice: voiceRef.current }),
+        signal: controller.signal,
+      });
+
       if (token !== speechTokenRef.current) return;
-      if (event.error !== "canceled" && event.error !== "interrupted") {
-        console.error("Speech synthesis error:", event.error);
+
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(
+          typeof data?.error === "string"
+            ? data.error
+            : `TTS API failed with status ${res.status}`
+        );
       }
-      utteranceRef.current = null;
-      setSpeakingId((current) => (current === messageId ? null : current));
-    };
 
-    utteranceRef.current = utterance;
-    window.speechSynthesis.speak(utterance);
+      const blob = await res.blob();
+      if (token !== speechTokenRef.current) return;
+      if (blob.size === 0) {
+        throw new Error("TTS API returned empty audio");
+      }
+
+      const audioUrl = URL.createObjectURL(blob);
+      const audio = new Audio(audioUrl);
+      audioRef.current = audio;
+      audioUrlRef.current = audioUrl;
+
+      audio.onended = () => {
+        if (token !== speechTokenRef.current) return;
+        audioRef.current = null;
+        audio.onended = null;
+        audio.onerror = null;
+        if (audioUrlRef.current === audioUrl) {
+          URL.revokeObjectURL(audioUrl);
+          audioUrlRef.current = null;
+        }
+        setSpeakingId((current) => (current === messageId ? null : current));
+      };
+
+      audio.onerror = () => {
+        if (token !== speechTokenRef.current) return;
+        audioRef.current = null;
+        audio.onended = null;
+        audio.onerror = null;
+        if (audioUrlRef.current === audioUrl) {
+          URL.revokeObjectURL(audioUrl);
+          audioUrlRef.current = null;
+        }
+        void fallbackToBrowser("audio playback error");
+      };
+
+      try {
+        await audio.play();
+      } catch (playError) {
+        if (token !== speechTokenRef.current) return;
+        audioRef.current = null;
+        audio.onended = null;
+        audio.onerror = null;
+        if (audioUrlRef.current === audioUrl) {
+          URL.revokeObjectURL(audioUrl);
+          audioUrlRef.current = null;
+        }
+        throw playError;
+      }
+    } catch (err) {
+      await fallbackToBrowser(err);
+    } finally {
+      if (ttsAbortRef.current === controller) {
+        ttsAbortRef.current = null;
+      }
+    }
   }
 
   function handleSpeakMessage(message: Message) {
@@ -367,7 +534,7 @@ export default function Home() {
         },
       ]);
 
-      if (options?.forceSpeak || autoSpeak) {
+      if (options?.forceSpeak || autoSpeakRef.current) {
         void speakText(answerText, assistantId);
       }
 
@@ -425,7 +592,7 @@ export default function Home() {
     }
 
     if (text && !unmountedRef.current) {
-      if (!autoSpeak) {
+      if (!autoSpeakRef.current) {
         updateAutoSpeakPreference(true);
       }
       await sendMessage(text, { forceSpeak: true });
@@ -541,7 +708,7 @@ export default function Home() {
     <>
       <main className="flex h-full min-h-0 flex-col overflow-hidden bg-paper text-ink">
         <header className="shrink-0 border-b border-line bg-paper-raised">
-          <div className="mx-auto flex w-full max-w-3xl items-center gap-3 px-4 py-3 pr-20 sm:px-6 sm:pr-24">
+          <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 pr-20 sm:px-6 sm:pr-24">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft font-display text-xs font-semibold text-accent">
               HSC
             </div>
@@ -553,24 +720,39 @@ export default function Home() {
                 আপলোড করা সব বই থেকে বাংলায় উত্তর
               </p>
             </div>
-            <button
-              type="button"
-              onClick={toggleAutoSpeak}
-              aria-pressed={autoSpeak}
-              suppressHydrationWarning
-              title={
-                autoSpeak
-                  ? "উত্তর স্বয়ংক্রিয়ভাবে শোনানো বন্ধ করুন"
-                  : "উত্তর স্বয়ংক্রিয়ভাবে শোনানো চালু করুন"
-              }
-              className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition sm:text-xs ${
-                autoSpeak
-                  ? "border-accent bg-accent-soft text-accent"
-                  : "border-line bg-paper text-ink-soft hover:border-accent hover:text-ink"
-              }`}
-            >
-              ভয়েস উত্তর: {autoSpeak ? "চালু" : "বন্ধ"}
-            </button>
+            <div className="flex w-full items-center justify-end gap-2 sm:w-auto sm:shrink-0">
+              <select
+                value={voice}
+                onChange={(e) =>
+                  updateVoicePreference(e.target.value as TtsVoice)
+                }
+                aria-label="ভয়েস নির্বাচন"
+                title="ভয়েস নির্বাচন"
+                suppressHydrationWarning
+                className="rounded-lg border border-line bg-paper px-2 py-1.5 text-[11px] font-medium text-ink-soft outline-none transition hover:border-accent focus:border-accent sm:text-xs"
+              >
+                <option value={FEMALE_VOICE}>নারী কণ্ঠ</option>
+                <option value={MALE_VOICE}>পুরুষ কণ্ঠ</option>
+              </select>
+              <button
+                type="button"
+                onClick={toggleAutoSpeak}
+                aria-pressed={autoSpeak}
+                suppressHydrationWarning
+                title={
+                  autoSpeak
+                    ? "উত্তর স্বয়ংক্রিয়ভাবে শোনানো বন্ধ করুন"
+                    : "উত্তর স্বয়ংক্রিয়ভাবে শোনানো চালু করুন"
+                }
+                className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition sm:text-xs ${
+                  autoSpeak
+                    ? "border-accent bg-accent-soft text-accent"
+                    : "border-line bg-paper text-ink-soft hover:border-accent hover:text-ink"
+                }`}
+              >
+                ভয়েস উত্তর: {autoSpeak ? "চালু" : "বন্ধ"}
+              </button>
+            </div>
           </div>
         </header>
 

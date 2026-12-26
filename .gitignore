@@ -4,3 +4,5 @@ node_modules/
 *.log
 .vscode/
 *.tsbuildinfo
+raw_pdfs/
+converted_txt/
