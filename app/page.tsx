@@ -122,11 +122,17 @@ export default function Home() {
     setLoading(true);
 
     try {
-      const res = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question, deviceId: id }),
-      });
+      let res: Response;
+      try {
+        res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question, deviceId: id }),
+        });
+      } catch (networkErr) {
+        console.error("Chat network error:", networkErr);
+        throw new Error(ERROR_REPLY);
+      }
 
       const data = await res.json().catch(() => null);
 
@@ -139,7 +145,11 @@ export default function Home() {
       }
 
       if (!res.ok) {
-        throw new Error(data?.error ?? "Request failed");
+        throw new Error(
+          typeof data?.error === "string" && data.error.trim()
+            ? data.error
+            : ERROR_REPLY
+        );
       }
 
       setMessages((prev) => [
@@ -158,10 +168,14 @@ export default function Home() {
       } else if (data.freeQuestionsRemaining === null) {
         setFreeRemaining(null);
       }
-    } catch {
+    } catch (err) {
       setMessages((prev) => [
         ...prev,
-        { role: "assistant", content: ERROR_REPLY },
+        {
+          role: "assistant",
+          content:
+            err instanceof Error && err.message ? err.message : ERROR_REPLY,
+        },
       ]);
     } finally {
       setLoading(false);

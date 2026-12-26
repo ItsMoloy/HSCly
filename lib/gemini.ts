@@ -1,5 +1,8 @@
 import { GoogleGenAI } from "@google/genai";
 
+export const EMBEDDING_MODEL = "text-embedding-004";
+export const CHAT_MODEL = "gemini-2.5-flash";
+
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY!,
 });
@@ -18,7 +21,7 @@ export const geminiEmbed = {
     const text = content.parts.map((part) => part.text).join("");
 
     const response = await ai.models.embedContent({
-      model: "gemini-embedding-001",
+      model: EMBEDDING_MODEL,
       contents: text,
       config: {
         outputDimensionality,
@@ -33,7 +36,7 @@ export const geminiEmbed = {
   },
 };
 
-const CHAT_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite"];
+const CHAT_MODELS = [CHAT_MODEL];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export const geminiChat = {
