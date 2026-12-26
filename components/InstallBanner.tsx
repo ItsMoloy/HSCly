@@ -43,9 +43,12 @@ export default function InstallBanner() {
       dismissed = false;
     }
 
+    let showTimer: number | undefined;
     if ((isIOS || isAndroid) && !dismissed) {
-      setPlatform(isIOS ? "ios" : "android");
-      setVisible(true);
+      showTimer = window.setTimeout(() => {
+        setPlatform(isIOS ? "ios" : "android");
+        setVisible(true);
+      }, 0);
     }
 
     const handleBeforeInstallPrompt = (e: Event) => {
@@ -62,6 +65,7 @@ export default function InstallBanner() {
     window.addEventListener("appinstalled", handleInstalled);
 
     return () => {
+      if (showTimer !== undefined) window.clearTimeout(showTimer);
       window.removeEventListener(
         "beforeinstallprompt",
         handleBeforeInstallPrompt

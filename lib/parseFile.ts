@@ -40,26 +40,43 @@ function parseSpreadsheet(buffer: Buffer): string {
 
   for (const sheetName of workbook.SheetNames) {
     const sheet = workbook.Sheets[sheetName];
-    const rows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1 });
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1 });
     sections.push(rowsToText(rows, sheetName));
   }
 
   return sections.join("\n\n");
 }
 
-function rowsToText(rows: any[][], sheetName: string): string {
+function formatCell(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (value instanceof Date) return value.toISOString();
+  return String(value);
+}
+
+function rowsToText(rows: unknown[][], sheetName: string): string {
   if (rows.length === 0) return `Sheet: ${sheetName}\n(empty)`;
 
-  const header = rows[0];
+  const header = rows[0] ?? [];
   const lines = [`Sheet: ${sheetName}`];
 
   for (let i = 1; i < rows.length; i++) {
     const row = rows[i];
-    if (!row || row.every((cell) => cell === undefined || cell === "")) continue;
+    if (
+      !row ||
+      row.every(
+        (cell) => cell === undefined || cell === null || cell === ""
+      )
+    ) {
+      continue;
+    }
 
-    const pairs = header.map(
-      (col, idx) => `${col ?? `col${idx}`}: ${row[idx] ?? ""}`
-    );
+    const pairs = header.map((col, idx) => {
+      const headerLabel =
+        col === undefined || col === null || col === ""
+          ? `col${idx}`
+          : formatCell(col);
+      return `${headerLabel}: ${formatCell(row[idx])}`;
+    });
     lines.push(pairs.join(", "));
   }
 

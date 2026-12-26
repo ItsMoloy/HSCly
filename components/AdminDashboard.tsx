@@ -19,31 +19,54 @@ export default function AdminDashboard() {
   const [error, setError] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
 
-  const fetchDocuments = useCallback(async () => {
+  const loadDocuments = useCallback(async (): Promise<DocumentRow[]> => {
+    const res = await fetch("/api/documents", { cache: "no-store" });
+
+    if (res.status === 401) {
+      router.refresh();
+      throw new Error("অ্যাডমিন সেশন শেষ হয়ে গেছে। আবার লগইন করুন।");
+    }
+
+    if (!res.ok) {
+      throw new Error("বইয়ের তালিকা লোড করা যায়নি");
+    }
+
+    const data = await res.json();
+    return data.documents || data;
+  }, [router]);
+
+  const refreshDocuments = useCallback(async () => {
+    setError(null);
     try {
-      setError(null);
-      const res = await fetch("/api/documents", { cache: "no-store" });
-
-      if (res.status === 401) {
-        router.refresh();
-        return;
-      }
-
-      if (!res.ok) {
-        throw new Error("বইয়ের তালিকা লোড করা যায়নি");
-      }
-      const data = await res.json();
-      setDocuments(data.documents || data);
+      const docs = await loadDocuments();
+      setDocuments(docs);
     } catch (err) {
       setError(err instanceof Error ? err.message : "কিছু ভুল হয়েছে");
     } finally {
       setLoading(false);
     }
-  }, [router]);
+  }, [loadDocuments]);
 
   useEffect(() => {
-    fetchDocuments();
-  }, [fetchDocuments]);
+    let cancelled = false;
+
+    loadDocuments()
+      .then((docs) => {
+        if (!cancelled) setDocuments(docs);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "কিছু ভুল হয়েছে");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [loadDocuments]);
 
   async function handleDelete(id: string) {
     const confirmed = window.confirm(
@@ -134,7 +157,7 @@ export default function AdminDashboard() {
               ফাইল আপলোড করুন বা কোনো পেজের URL দিন।
             </p>
             <div className="mt-5">
-              <FileUpload onUploaded={fetchDocuments} />
+              <FileUpload onUploaded={refreshDocuments} />
             </div>
           </div>
 
@@ -155,7 +178,7 @@ export default function AdminDashboard() {
                 <p>{error}</p>
                 <button
                   type="button"
-                  onClick={fetchDocuments}
+                  onClick={refreshDocuments}
                   className="mt-3 rounded-lg border border-current px-3 py-1.5 text-xs font-medium"
                 >
                   আবার চেষ্টা করুন

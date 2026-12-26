@@ -28,8 +28,12 @@ type PaymentModalProps = {
   onClose: () => void;
 };
 
-export default function PaymentModal({
-  open,
+export default function PaymentModal(props: PaymentModalProps) {
+  if (!props.open) return null;
+  return <PaymentModalContent {...props} />;
+}
+
+function PaymentModalContent({
   deviceId,
   paymentPending = false,
   onClose,
@@ -43,22 +47,12 @@ export default function PaymentModal({
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    if (!open) return;
-    setError(null);
-    setSubmitted(false);
-    setCopied(false);
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !submitting) onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, submitting, onClose]);
-
-  if (!open) return null;
+  }, [submitting, onClose]);
 
   async function copyNumber() {
     try {

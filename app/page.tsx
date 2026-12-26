@@ -88,10 +88,6 @@ export default function Home() {
   const unmountedRef = useRef(false);
 
   useEffect(() => {
-    setDeviceId(getOrCreateDeviceId());
-  }, []);
-
-  useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, loading]);
 
