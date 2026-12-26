@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="112" fill="#B8863B"/>
+  <g transform="translate(0.0 0.0) scale(1.0)">
+    <path d="M106 120c52-20 104-14 150 16 46-30 98-36 150-16v190c-52-18-104-12-150 18-46-30-98-36-150-18V120z" fill="#F5F2EA"/>
+    <path d="M256 136v208" stroke="#B8863B" stroke-width="12"/>
+    <text x="256" y="414" text-anchor="middle" font-family="DejaVu Sans, sans-serif" font-size="92" font-weight="700" fill="#F5F2EA">HSC</text>
+  </g>
+</svg>

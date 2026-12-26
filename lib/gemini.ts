@@ -1,0 +1,77 @@
+import { GoogleGenAI } from "@google/genai";
+
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY!,
+});
+
+export const geminiEmbed = {
+  async embedContent({
+    content,
+    outputDimensionality,
+  }: {
+    content: {
+      role: string;
+      parts: { text: string }[];
+    };
+    outputDimensionality?: number;
+  }) {
+    const text = content.parts.map((part) => part.text).join("");
+
+    const response = await ai.models.embedContent({
+      model: "gemini-embedding-001",
+      contents: text,
+      config: {
+        outputDimensionality,
+      },
+    });
+
+    return {
+      embedding: {
+        values: response.embeddings?.[0]?.values ?? [],
+      },
+    };
+  },
+};
+
+const CHAT_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite"];
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export const geminiChat = {
+  async generateContent({
+    prompt,
+    systemInstruction,
+  }: {
+    prompt: string;
+    systemInstruction?: string;
+  }) {
+    let lastError: unknown;
+
+    for (const model of CHAT_MODELS) {
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          const response = await ai.models.generateContent({
+            model,
+            contents: prompt,
+            config: systemInstruction ? { systemInstruction } : undefined,
+          });
+
+          return {
+            response: {
+              text: () => response.text ?? "",
+            },
+          };
+        } catch (err) {
+          lastError = err;
+          const status = (err as { status?: number })?.status;
+
+          if (status === 404) break; // model not available, try the next one
+          if (status !== 503 && status !== 429 && status !== 500) throw err;
+
+          await sleep(1000 * attempt);
+        }
+      }
+    }
+
+    throw lastError;
+  },
+};
