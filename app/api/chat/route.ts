@@ -139,7 +139,6 @@ async function checkAndConsumeAccess(
       .from("user_access")
       .update({
         free_questions_used: nextUsed,
-        updated_at: new Date().toISOString(),
       })
       .eq("device_id", deviceId);
 

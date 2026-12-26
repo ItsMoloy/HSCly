@@ -63,7 +63,7 @@ export const geminiEmbed = {
   },
 };
 
-const CHAT_MODELS = [CHAT_MODEL];
+const CHAT_MODELS = [CHAT_MODEL, "gemini-3.5-flash-lite"];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export const geminiChat = {

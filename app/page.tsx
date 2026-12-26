@@ -25,6 +25,8 @@ const AUTO_SPEAK_KEY = "hsc_auto_speak";
 const TTS_VOICE_KEY = "hsc_tts_voice";
 const FEMALE_VOICE = "bn-BD-NabanitaNeural";
 const MALE_VOICE = "bn-BD-PradeepNeural";
+const SILENT_AUDIO_DATA_URI =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
 type TtsVoice = typeof FEMALE_VOICE | typeof MALE_VOICE;
 
@@ -185,6 +187,35 @@ export default function Home() {
   const audioUrlRef = useRef<string | null>(null);
   const ttsAbortRef = useRef<AbortController | null>(null);
 
+  function getAudioElement(): HTMLAudioElement | null {
+    if (typeof window === "undefined") return null;
+
+    if (!audioRef.current) {
+      const audio = new Audio();
+      audio.preload = "auto";
+      audio.setAttribute("playsinline", "true");
+      audio.setAttribute("webkit-playsinline", "true");
+      audioRef.current = audio;
+    }
+
+    return audioRef.current;
+  }
+
+  function unlockMobileAudio() {
+    const audio = getAudioElement();
+    if (!audio) return;
+
+    try {
+      audio.src = SILENT_AUDIO_DATA_URI;
+      const playPromise = audio.play();
+      if (playPromise) {
+        void playPromise.catch(() => {});
+      }
+    } catch {
+      // Ignore unlock failures; playback will retry when TTS audio arrives.
+    }
+  }
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, loading]);
@@ -237,14 +268,13 @@ export default function Home() {
     ttsAbortRef.current?.abort();
     ttsAbortRef.current = null;
 
+    // Keep the persistent audio element alive so mobile browsers retain the
+    // user-gesture audio unlock for the next TTS response.
     const activeAudio = audioRef.current;
     if (activeAudio) {
       activeAudio.onended = null;
       activeAudio.onerror = null;
       activeAudio.pause();
-      activeAudio.removeAttribute("src");
-      activeAudio.load();
-      audioRef.current = null;
     }
 
     if (audioUrlRef.current) {
@@ -406,14 +436,19 @@ export default function Home() {
         throw new Error("TTS API returned empty audio");
       }
 
+      const audio = getAudioElement();
+      if (!audio) {
+        throw new Error("Audio playback is not supported in this browser.");
+      }
+
       const audioUrl = URL.createObjectURL(blob);
-      const audio = new Audio(audioUrl);
-      audioRef.current = audio;
+      if (audioUrlRef.current) {
+        URL.revokeObjectURL(audioUrlRef.current);
+      }
       audioUrlRef.current = audioUrl;
 
       audio.onended = () => {
         if (token !== speechTokenRef.current) return;
-        audioRef.current = null;
         audio.onended = null;
         audio.onerror = null;
         if (audioUrlRef.current === audioUrl) {
@@ -425,9 +460,9 @@ export default function Home() {
 
       audio.onerror = () => {
         if (token !== speechTokenRef.current) return;
-        audioRef.current = null;
         audio.onended = null;
         audio.onerror = null;
+        audio.pause();
         if (audioUrlRef.current === audioUrl) {
           URL.revokeObjectURL(audioUrl);
           audioUrlRef.current = null;
@@ -436,12 +471,14 @@ export default function Home() {
       };
 
       try {
+        // Reuse the exact element that was unlocked during the user gesture.
+        audio.src = audioUrl;
         await audio.play();
       } catch (playError) {
         if (token !== speechTokenRef.current) return;
-        audioRef.current = null;
         audio.onended = null;
         audio.onerror = null;
+        audio.pause();
         if (audioUrlRef.current === audioUrl) {
           URL.revokeObjectURL(audioUrl);
           audioUrlRef.current = null;
@@ -468,7 +505,7 @@ export default function Home() {
 
   async function sendMessage(
     text?: string,
-    options?: { forceSpeak?: boolean }
+    options?: { forceSpeak?: boolean; unlockAudio?: boolean }
   ) {
     const question = (text ?? input).trim();
     if (!question || loading) return;
@@ -477,6 +514,10 @@ export default function Home() {
     if (!deviceId) setDeviceId(id);
 
     stopSpeaking();
+    if (options?.unlockAudio !== false) {
+      // Must stay synchronous inside the Send click/Enter user gesture.
+      unlockMobileAudio();
+    }
 
     setMessages((prev) => [
       ...prev,
@@ -595,7 +636,7 @@ export default function Home() {
       if (!autoSpeakRef.current) {
         updateAutoSpeakPreference(true);
       }
-      await sendMessage(text, { forceSpeak: true });
+      await sendMessage(text, { forceSpeak: true, unlockAudio: false });
     }
   }
 
@@ -682,6 +723,9 @@ export default function Home() {
   }
 
   function stopRecording() {
+    // Called synchronously from the microphone button's click handler.
+    unlockMobileAudio();
+
     const recorder = mediaRecorderRef.current;
     if (recorder && recorder.state !== "inactive") {
       recorder.stop();
@@ -813,13 +857,32 @@ export default function Home() {
                           }`}
                         >
                           <div
-                            className={`whitespace-pre-wrap break-words rounded-2xl px-4 py-3 text-sm leading-7 ${
+                            className={`rounded-2xl px-4 py-3 text-sm leading-7 ${
                               isAssistant
                                 ? "rounded-bl-md border border-line bg-paper-raised text-ink shadow-sm"
                                 : "rounded-br-md bg-ink text-paper"
                             }`}
                           >
-                            {message.content}
+                            <p className="whitespace-pre-wrap break-words">
+                              {message.content}
+                            </p>
+                            {isAssistant && isSpeaking && (
+                              <div
+                                className="mt-2 flex items-center gap-1.5 text-[11px] font-medium text-accent"
+                                role="status"
+                                aria-live="polite"
+                              >
+                                <span
+                                  className="flex items-end gap-0.5"
+                                  aria-hidden="true"
+                                >
+                                  <span className="h-1.5 w-0.5 animate-pulse rounded-full bg-current" />
+                                  <span className="h-2.5 w-0.5 animate-pulse rounded-full bg-current [animation-delay:120ms]" />
+                                  <span className="h-2 w-0.5 animate-pulse rounded-full bg-current [animation-delay:240ms]" />
+                                </span>
+                                কথা বলছে...
+                              </div>
+                            )}
                           </div>
 
                           {message.sources && message.sources.length > 0 && (

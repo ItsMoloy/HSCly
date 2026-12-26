@@ -55,17 +55,26 @@ export async function POST(req: NextRequest) {
 
     const supabase = getSupabaseServerClient();
 
-    const { error } = await supabase.from("user_access").upsert(
-      {
-        device_id: deviceId,
-        payment_status: "pending",
-        plan,
-        sender_number: senderNumber,
-        trx_id: trxId,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "device_id" }
-    );
+    const baseRow = {
+      device_id: deviceId,
+      payment_status: "pending",
+      sender_number: senderNumber,
+      trx_id: trxId,
+    };
+
+    // The live table uses `plan_type`, while older migration schemas used
+    // `plan` and an `updated_at` column. Prefer the live schema and fall back
+    // for the older schema if PostgREST reports an unknown column.
+    let { error } = await supabase
+      .from("user_access")
+      .upsert({ ...baseRow, plan_type: plan }, { onConflict: "device_id" });
+
+    if (error && (error.code === "PGRST204" || /plan_type/i.test(error.message))) {
+      const fallback = await supabase
+        .from("user_access")
+        .upsert({ ...baseRow, plan }, { onConflict: "device_id" });
+      error = fallback.error;
+    }
 
     if (error) {
       throw new Error(error.message);
