@@ -9,14 +9,34 @@ export async function GET() {
 
   const supabase = getSupabaseServerClient();
 
-  const { data, error } = await supabase
+  const { data: documents, error } = await supabase
     .from("documents")
-    .select("*")
+    .select("id, filename, uploaded_at")
     .order("uploaded_at", { ascending: false });
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  return NextResponse.json({ documents: data });
+  const rows = [];
+
+  for (const doc of documents ?? []) {
+    const { count, error: chunkError } = await supabase
+      .from("chunks")
+      .select("*", { count: "exact", head: true })
+      .eq("document_id", doc.id);
+
+    if (chunkError) {
+      return NextResponse.json({ error: chunkError.message }, { status: 500 });
+    }
+
+    rows.push({
+      id: doc.id,
+      filename: doc.filename,
+      uploaded_at: doc.uploaded_at,
+      chunk_count: count ?? 0,
+    });
+  }
+
+  return NextResponse.json({ documents: rows });
 }
