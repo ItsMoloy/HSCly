@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Square, Volume2 } from "lucide-react";
 import type { ChatMessage } from "@/lib/types";
 import PaymentModal from "@/components/PaymentModal";
 
 type Message = ChatMessage & {
+  id: string;
   sources?: string[];
 };
 
@@ -18,6 +20,95 @@ const ERROR_REPLY =
   "দুঃখিত, এই মুহূর্তে উত্তর দেওয়া যাচ্ছে না। একটু পরে আবার চেষ্টা করুন।";
 
 const DEVICE_ID_KEY = "hsc_tutor_device_id";
+const AUTO_SPEAK_KEY = "hsc_auto_speak";
+
+let messageCounter = 0;
+
+function createMessageId(): string {
+  messageCounter += 1;
+  return `${Date.now()}-${messageCounter}-${Math.random()
+    .toString(36)
+    .slice(2, 7)}`;
+}
+
+function getInitialAutoSpeak(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    const stored = localStorage.getItem(AUTO_SPEAK_KEY);
+    return stored === null ? true : stored === "1";
+  } catch {
+    return true;
+  }
+}
+
+function stripMarkdownForSpeech(text: string): string {
+  return text
+    .replace(/```[a-zA-Z0-9_-]*\n?/g, "")
+    .replace(/```/g, "")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/`/g, "")
+    .replace(/^\s{0,3}#{1,6}\s*/gm, "")
+    .replace(/#+\s*/g, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/^\s*[-*+]\s+/gm, "")
+    .replace(/^\s*[-]{3,}\s*$/gm, "")
+    .replace(/(^|\s)-(\s|$)/g, "$1$2")
+    .replace(/\*+/g, "")
+    .replace(/[#*`]/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
+function getSpeechVoices(): Promise<SpeechSynthesisVoice[]> {
+  return new Promise((resolve) => {
+    if (
+      typeof window === "undefined" ||
+      !("speechSynthesis" in window)
+    ) {
+      resolve([]);
+      return;
+    }
+
+    const synth = window.speechSynthesis;
+    const existing = synth.getVoices();
+
+    if (existing.length > 0) {
+      resolve(existing);
+      return;
+    }
+
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      synth.removeEventListener("voiceschanged", finish);
+      resolve(synth.getVoices());
+    };
+
+    synth.addEventListener("voiceschanged", finish);
+    window.setTimeout(finish, 1000);
+  });
+}
+
+function selectBengaliVoice(
+  voices: SpeechSynthesisVoice[]
+): SpeechSynthesisVoice | null {
+  const bengaliVoices = voices.filter((voice) =>
+    voice.lang.toLowerCase().replace("_", "-").startsWith("bn")
+  );
+
+  const normalized = (voice: SpeechSynthesisVoice) =>
+    voice.lang.toLowerCase().replace("_", "-");
+
+  return (
+    bengaliVoices.find((voice) => normalized(voice) === "bn-bd") ??
+    bengaliVoices.find((voice) => normalized(voice) === "bn-in") ??
+    bengaliVoices.find((voice) => normalized(voice).startsWith("bn")) ??
+    null
+  );
+}
 
 function getOrCreateDeviceId(): string {
   try {
@@ -81,11 +172,16 @@ export default function Home() {
   const [transcribing, setTranscribing] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
 
+  const [autoSpeak, setAutoSpeak] = useState<boolean>(getInitialAutoSpeak);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
+
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const unmountedRef = useRef(false);
+  const speechTokenRef = useRef(0);
+  const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -101,6 +197,13 @@ export default function Home() {
   useEffect(() => {
     return () => {
       unmountedRef.current = true;
+      speechTokenRef.current += 1;
+
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+      utteranceRef.current = null;
+
       const recorder = mediaRecorderRef.current;
       if (recorder && recorder.state !== "inactive") {
         recorder.stop();
@@ -110,14 +213,108 @@ export default function Home() {
     };
   }, []);
 
-  async function sendMessage(text?: string) {
+  function stopSpeaking() {
+    speechTokenRef.current += 1;
+
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+
+    utteranceRef.current = null;
+    setSpeakingId(null);
+  }
+
+  function updateAutoSpeakPreference(next: boolean) {
+    setAutoSpeak(next);
+    try {
+      localStorage.setItem(AUTO_SPEAK_KEY, next ? "1" : "0");
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  function toggleAutoSpeak() {
+    const next = !autoSpeak;
+    updateAutoSpeakPreference(next);
+
+    if (!next) {
+      stopSpeaking();
+    }
+  }
+
+  async function speakText(text: string, messageId: string) {
+    if (
+      typeof window === "undefined" ||
+      !("speechSynthesis" in window) ||
+      typeof SpeechSynthesisUtterance === "undefined"
+    ) {
+      return;
+    }
+
+    const cleanText = stripMarkdownForSpeech(text);
+    if (!cleanText) return;
+
+    speechTokenRef.current += 1;
+    const token = speechTokenRef.current;
+
+    window.speechSynthesis.cancel();
+    utteranceRef.current = null;
+    setSpeakingId(messageId);
+
+    const voices = await getSpeechVoices();
+    if (token !== speechTokenRef.current) return;
+
+    const voice = selectBengaliVoice(voices);
+    const utterance = new SpeechSynthesisUtterance(cleanText);
+    utterance.lang = voice?.lang ?? "bn-BD";
+    if (voice) utterance.voice = voice;
+    utterance.rate = 0.95;
+    utterance.pitch = 1;
+
+    utterance.onend = () => {
+      if (token !== speechTokenRef.current) return;
+      utteranceRef.current = null;
+      setSpeakingId((current) => (current === messageId ? null : current));
+    };
+
+    utterance.onerror = (event) => {
+      if (token !== speechTokenRef.current) return;
+      if (event.error !== "canceled" && event.error !== "interrupted") {
+        console.error("Speech synthesis error:", event.error);
+      }
+      utteranceRef.current = null;
+      setSpeakingId((current) => (current === messageId ? null : current));
+    };
+
+    utteranceRef.current = utterance;
+    window.speechSynthesis.speak(utterance);
+  }
+
+  function handleSpeakMessage(message: Message) {
+    if (speakingId === message.id) {
+      stopSpeaking();
+      return;
+    }
+
+    void speakText(message.content, message.id);
+  }
+
+  async function sendMessage(
+    text?: string,
+    options?: { forceSpeak?: boolean }
+  ) {
     const question = (text ?? input).trim();
     if (!question || loading) return;
 
     const id = deviceId || getOrCreateDeviceId();
     if (!deviceId) setDeviceId(id);
 
-    setMessages((prev) => [...prev, { role: "user", content: question }]);
+    stopSpeaking();
+
+    setMessages((prev) => [
+      ...prev,
+      { id: createMessageId(), role: "user", content: question },
+    ]);
     setInput("");
     setLoading(true);
 
@@ -152,16 +349,27 @@ export default function Home() {
         );
       }
 
+      const answerText =
+        typeof data?.answer === "string" && data.answer.trim()
+          ? data.answer
+          : ERROR_REPLY;
+      const assistantId = createMessageId();
+
       setMessages((prev) => [
         ...prev,
         {
+          id: assistantId,
           role: "assistant",
-          content: data.answer || ERROR_REPLY,
+          content: answerText,
           sources: Array.isArray(data.sourceChunks)
             ? data.sourceChunks
             : [],
         },
       ]);
+
+      if (options?.forceSpeak || autoSpeak) {
+        void speakText(answerText, assistantId);
+      }
 
       if (typeof data.freeQuestionsRemaining === "number") {
         setFreeRemaining(data.freeQuestionsRemaining);
@@ -169,12 +377,14 @@ export default function Home() {
         setFreeRemaining(null);
       }
     } catch (err) {
+      const errorText =
+        err instanceof Error && err.message ? err.message : ERROR_REPLY;
       setMessages((prev) => [
         ...prev,
         {
+          id: createMessageId(),
           role: "assistant",
-          content:
-            err instanceof Error && err.message ? err.message : ERROR_REPLY,
+          content: errorText,
         },
       ]);
     } finally {
@@ -215,7 +425,10 @@ export default function Home() {
     }
 
     if (text && !unmountedRef.current) {
-      await sendMessage(text);
+      if (!autoSpeak) {
+        updateAutoSpeakPreference(true);
+      }
+      await sendMessage(text, { forceSpeak: true });
     }
   }
 
@@ -332,7 +545,7 @@ export default function Home() {
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft font-display text-xs font-semibold text-accent">
               HSC
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <h1 className="truncate font-display text-base font-semibold leading-tight sm:text-lg">
                 HSC শিক্ষার্থী AI টিউটর
               </h1>
@@ -340,6 +553,24 @@ export default function Home() {
                 আপলোড করা সব বই থেকে বাংলায় উত্তর
               </p>
             </div>
+            <button
+              type="button"
+              onClick={toggleAutoSpeak}
+              aria-pressed={autoSpeak}
+              suppressHydrationWarning
+              title={
+                autoSpeak
+                  ? "উত্তর স্বয়ংক্রিয়ভাবে শোনানো বন্ধ করুন"
+                  : "উত্তর স্বয়ংক্রিয়ভাবে শোনানো চালু করুন"
+              }
+              className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition sm:text-xs ${
+                autoSpeak
+                  ? "border-accent bg-accent-soft text-accent"
+                  : "border-line bg-paper text-ink-soft hover:border-accent hover:text-ink"
+              }`}
+            >
+              ভয়েস উত্তর: {autoSpeak ? "চালু" : "বন্ধ"}
+            </button>
           </div>
         </header>
 
@@ -376,50 +607,85 @@ export default function Home() {
               </div>
             ) : (
               <div className="space-y-5 sm:space-y-7">
-                {messages.map((message, index) => (
-                  <div
-                    key={index}
-                    className={`flex ${
-                      message.role === "user" ? "justify-end" : "justify-start"
-                    }`}
-                  >
+                {messages.map((message) => {
+                  const isAssistant = message.role === "assistant";
+                  const isSpeaking = speakingId === message.id;
+
+                  return (
                     <div
-                      className={`max-w-[90%] sm:max-w-[80%] ${
-                        message.role === "user" ? "items-end" : "items-start"
+                      key={message.id}
+                      className={`flex ${
+                        isAssistant ? "justify-start" : "justify-end"
                       }`}
                     >
                       <div
-                        className={`whitespace-pre-wrap break-words rounded-2xl px-4 py-3 text-sm leading-7 ${
-                          message.role === "user"
-                            ? "rounded-br-md bg-ink text-paper"
-                            : "rounded-bl-md border border-line bg-paper-raised text-ink shadow-sm"
+                        className={`flex max-w-[92%] items-start gap-2 sm:max-w-[82%] ${
+                          isAssistant ? "justify-start" : "justify-end"
                         }`}
                       >
-                        {message.content}
-                      </div>
-
-                      {message.sources && message.sources.length > 0 && (
-                        <details className="mt-2 max-w-full rounded-xl border border-line bg-paper-raised text-xs">
-                          <summary className="cursor-pointer px-3 py-2 font-medium text-ink-soft hover:text-ink">
-                            উৎস দেখো ({message.sources.length}টি অংশ)
-                          </summary>
-                          <div className="space-y-3 border-t border-line px-3 py-3">
-                            {message.sources.map((source, sourceIndex) => (
-                              <div key={sourceIndex}>
-                                <p className="mb-1 font-mono text-[10px] uppercase text-ink-soft">
-                                  উৎস {sourceIndex + 1}
-                                </p>
-                                <p className="whitespace-pre-wrap break-words text-xs leading-5 text-ink-soft">
-                                  {source}
-                                </p>
-                              </div>
-                            ))}
+                        <div
+                          className={`min-w-0 ${
+                            isAssistant
+                              ? "max-w-[calc(100%-2.5rem)] items-start"
+                              : "items-end"
+                          }`}
+                        >
+                          <div
+                            className={`whitespace-pre-wrap break-words rounded-2xl px-4 py-3 text-sm leading-7 ${
+                              isAssistant
+                                ? "rounded-bl-md border border-line bg-paper-raised text-ink shadow-sm"
+                                : "rounded-br-md bg-ink text-paper"
+                            }`}
+                          >
+                            {message.content}
                           </div>
-                        </details>
-                      )}
+
+                          {message.sources && message.sources.length > 0 && (
+                            <details className="mt-2 max-w-full rounded-xl border border-line bg-paper-raised text-xs">
+                              <summary className="cursor-pointer px-3 py-2 font-medium text-ink-soft hover:text-ink">
+                                উৎস দেখো ({message.sources.length}টি অংশ)
+                              </summary>
+                              <div className="space-y-3 border-t border-line px-3 py-3">
+                                {message.sources.map((source, sourceIndex) => (
+                                  <div key={sourceIndex}>
+                                    <p className="mb-1 font-mono text-[10px] uppercase text-ink-soft">
+                                      উৎস {sourceIndex + 1}
+                                    </p>
+                                    <p className="whitespace-pre-wrap break-words text-xs leading-5 text-ink-soft">
+                                      {source}
+                                    </p>
+                                  </div>
+                                ))}
+                              </div>
+                            </details>
+                          )}
+                        </div>
+
+                        {isAssistant && (
+                          <button
+                            type="button"
+                            onClick={() => handleSpeakMessage(message)}
+                            aria-label={
+                              isSpeaking ? "ভয়েস বন্ধ করো" : "উত্তর শোনো"
+                            }
+                            title={isSpeaking ? "ভয়েস বন্ধ করো" : "উত্তর শোনো"}
+                            className={`mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition ${
+                              isSpeaking
+                                ? "border-accent bg-accent-soft text-accent"
+                                : "border-line bg-paper-raised text-ink-soft hover:border-accent hover:text-accent"
+                            }`}
+                          >
+                            {isSpeaking ? (
+                              <Square className="h-3.5 w-3.5 fill-current" />
+                            ) : (
+                              <Volume2 className="h-4 w-4" />
+                            )}
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
 
                 {loading && (
                   <div className="flex justify-start">
